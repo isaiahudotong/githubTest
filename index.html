@@ -65,6 +65,7 @@ dialog { border: 0; padding: 0; color: inherit; background: var(--bg); width: 10
 .lp-m { display: block; width: 100%; min-height: 44px; margin: -6px 0 -10px; padding: 10px 0; font-size: 17px; line-height: 1.35; color: var(--muted); text-align: left; overflow-wrap: anywhere; } .lp-m.none { opacity: .8; }
 .lp-small { font-size: 15px; line-height: 1.4; color: var(--muted); }
 .lp-bad { font-size: 15px; line-height: 1.4; padding: 10px 14px; border-radius: 14px; background: var(--raised); color: var(--ink); }
+.lp-other { color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 4px; display: inline-block; padding: 10px 0; margin: -10px 0; }
 .lp-none { display: grid; gap: 10px; justify-items: start; font-size: 17px; }
 .lp-foot { display: flex; flex-wrap: wrap; gap: 0 20px; } .lp-foot .lp-quiet { font-size: 14px; font-weight: 550; color: var(--muted); }
 .lp-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -796,7 +797,7 @@ function LoopPlayer({ songs, cur, startBar, auto, youtube, href, change, songsOp
   const id = song ? song.id : '', bars = song ? song.bars : [], i = Math.min(sel, Math.max(0, bars.length - 1)), b = bars[i];
   const mode = youtube && song && song.video && !asFile ? 'youtube' : file ? 'file' : 'link';
 
-  useEffect(() => { let on = true; setFile(null); setSt({}); setEdit(null); setAsFile(false); setNote(''); if (id) LP.files.get(id).then(v => { if (on && v) setFile(v); }); return () => { on = false; }; }, [id]);
+  useEffect(() => { let on = true; setFile(null); setSt({}); setEdit(null); setAsFile(false); setNote(''); loop.current.reset(); if (id) LP.files.get(id).then(v => { if (on && v) setFile(v); }); return () => { on = false; }; }, [id]);
   // one driver for the song that is open; it goes when the song, the way of playing or the page goes
   useEffect(() => {
     if (!song || mode === 'link') return undefined;
