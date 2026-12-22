@@ -726,8 +726,9 @@ function youtubeDriver(holder, video, tell) {
   };
 }
 /* YouTube needs a page with a real web address, outside an artifact. */
-const canYouTube = () => /^https?:$/.test(location.protocol) && !(window.claude && window.claude.use);
-Object.assign(LP, { youtubeDriver, canYouTube });
+const inClaude = () => { try { return window.self !== window.top || !!(window.claude && window.claude.use); } catch (e) { return true; } };
+const canYouTube = () => /^https?:$/.test(location.protocol) && !inClaude();
+Object.assign(LP, { youtubeDriver, canYouTube, inClaude });
 
 /* ==========================================================================
    The Loop Player, part 2: what is on screen. Shared by both pages, like part 1.
@@ -949,7 +950,7 @@ function opening() {
 
 function Page() {
   const [s, setS] = useState(opening), [toast, setToast] = useState(''), [again, setAgain] = useState(0), box = useRef(null), loops = useRef(0), timer = useRef(0);
-  const youtube = LP.canYouTube(), inside = !!(window.claude && window.claude.use), today = dayNow(), days = Object.keys(s.days).length;
+  const youtube = LP.canYouTube(), inside = LP.inClaude(), today = dayNow(), days = Object.keys(s.days).length;
   const say = t => { clearTimeout(timer.current); setToast(t); timer.current = setTimeout(() => setToast(''), 4500); };
   useEffect(() => { Kept.save({ songs: s.songs, cur: s.cur, days: s.days }); }, [s.songs, s.cur, s.days]);
   useEffect(() => { const f = () => { const n = opening(); if (n.came) { setS(n); setAgain(k => k + 1); } }; window.addEventListener('hashchange', f); return () => window.removeEventListener('hashchange', f); }, []);
