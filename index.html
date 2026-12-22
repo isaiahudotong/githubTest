@@ -578,6 +578,9 @@ const LP = (() => {
   const barLines = text => s(text).split('\n').map(r => { const i = r.indexOf('='); return { ...line(i < 0 ? r : r.slice(0, i)), m: i < 0 ? '' : tidy(r.slice(i + 1)).replace(/^\?$/, '') }; }).filter(l => l.t);
   const barLink = (song, b) => (song.video ? 'https://www.youtube.com/watch?v=' + song.video + (b ? '&t=' + Math.floor(b.start) + 's' : '') : '');
 
+  /* The same bar in a loop player made by others, for when YouTube refuses this one. */
+  const otherLink = (song, b, rate) => (song.video && b ? 'https://looptube.io/?videoId=' + song.video + '&start=' + b.start + '&end=' + b.end + '&rate=' + (rate || RATE) : '');
+
   /* ---- a song in a link ----
      Everything sits after the #, which a browser never sends to a server. The page that opens reads it and keeps it on that device. */
   const to64 = t => btoa(Array.from(new TextEncoder().encode(t), c => String.fromCharCode(c)).join('')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -667,7 +670,7 @@ const LP = (() => {
     };
   }
 
-  return { RATES, RATE, secs, clock, videoId, read, label, words, missing, parse, toText, matchSong, merge, barText, barLines, barLink, files, looper, audioDriver, pack, unpack, line, same };
+  return { RATES, RATE, secs, clock, videoId, read, label, words, missing, parse, toText, matchSong, merge, barText, barLines, barLink, otherLink, files, looper, audioDriver, pack, unpack, line, same };
 })();
 
 /* The YouTube player, through the official IFrame API. It works on a web address only: artifacts block it, and a saved file has no address to give YouTube. */
@@ -685,11 +688,19 @@ function youtubeApi() {
   }));
 }
 function youtubeDriver(holder, video, tell) {
-  let p = null, ready = false, speed = LP.RATE, want = null, go = false, gone = false, wait = 0;
+  let p = null, ready = false, speed = LP.RATE, want = null, go = false, gone = false, wait = 0, seen = null;
   const spot = document.createElement('div');
   holder.replaceChildren(spot);
   const begin = () => { p.setPlaybackRate(speed); if (want !== null) p.seekTo(want, true); if (go) p.playVideo(); };
-  const nudge = () => { clearTimeout(wait); wait = setTimeout(() => { if (!gone && go && ready && p.getPlayerState() !== 1 && p.getPlayerState() !== 3) tell({ tap: true }); }, 1800); };
+  /* Until the song starts: an ad runs on a clock of its own while the song still counts as not started. A clock that stands still means the phone wants a tap. */
+  const look = () => {
+    if (gone || !go || !ready) return;
+    const state = p.getPlayerState(), t = p.getCurrentTime() || 0;
+    if (state === 1 || state === 2) return;
+    if (state !== 3 && seen !== null) tell(t !== seen ? { ad: true, tap: false } : { tap: true, ad: false });
+    seen = t; wait = setTimeout(look, 900);
+  };
+  const nudge = () => { clearTimeout(wait); seen = null; wait = setTimeout(look, 900); };
   youtubeApi().then(YT => {
     if (gone) return;
     p = new YT.Player(spot, {
@@ -698,7 +709,7 @@ function youtubeDriver(holder, video, tell) {
         onReady: () => { if (gone) return; ready = true; tell({ ready: true, length: p.getDuration() || 0 }); begin(); if (go) nudge(); },
         onStateChange: e => {
           if (gone) return;
-          if (e.data === 1) { clearTimeout(wait); if (p.getPlaybackRate() !== speed) p.setPlaybackRate(speed); tell({ playing: true, tap: false, length: p.getDuration() || 0, touched: !go }); }
+          if (e.data === 1) { clearTimeout(wait); if (p.getPlaybackRate() !== speed) p.setPlaybackRate(speed); tell({ playing: true, tap: false, ad: false, length: p.getDuration() || 0, touched: !go }); }
           if (e.data === 2) tell({ playing: false });
           if (e.data === 0) tell({ ended: true });
         },
@@ -708,7 +719,7 @@ function youtubeDriver(holder, video, tell) {
     });
   }, () => tell({ bad: 'YouTube could not be reached from here.', code: 'load' }));
   return {
-    kind: 'youtube', time: () => (ready && p.getCurrentTime ? p.getCurrentTime() : null), length: () => (ready ? p.getDuration() || 0 : 0),
+    kind: 'youtube', time: () => (ready && p.getCurrentTime && p.getPlayerState() !== -1 && p.getPlayerState() !== 5 ? p.getCurrentTime() : null), length: () => (ready ? p.getDuration() || 0 : 0),
     seek(t) { want = t; if (ready) p.seekTo(t, true); }, play() { go = true; if (ready) { p.playVideo(); nudge(); } }, pause() { go = false; clearTimeout(wait); if (ready) p.pauseVideo(); },
     rate(r) { speed = r; if (ready) p.setPlaybackRate(r); },
     close() { gone = true; clearTimeout(wait); try { if (p && p.destroy) p.destroy(); } catch (e) { /* already gone */ } holder.replaceChildren(); }
@@ -775,7 +786,7 @@ function LpWhole({ drv, playing, loop }) {
 }
 
 /* href(song, i) gives the page a bar opens in "link" mode. change(id, fn) saves a change to a song. songsOpen() opens the library. */
-function LoopPlayer({ songs, cur, startBar, youtube, href, change, songsOpen, onLoops, said, calm }) {
+function LoopPlayer({ songs, cur, startBar, auto, youtube, href, change, songsOpen, onLoops, said, calm }) {
   const song = songs.find(x => x.id === cur) || songs[0];
   const [sel, setSel] = useState(startBar || 0), [st, setSt] = useState({}), [loops, setLoops] = useState(0), [rate, setRate] = useState(LP.RATE), [file, setFile] = useState(null), [edit, setEdit] = useState(null), [asFile, setAsFile] = useState(false), [note, setNote] = useState(''), [more, setMore] = useState(false);
   const holder = useRef(null), drv = useRef(null), tile = useRef(null), tell = useRef(null), loop = useRef(null);
@@ -788,7 +799,7 @@ function LoopPlayer({ songs, cur, startBar, youtube, href, change, songsOpen, on
   // one driver for the song that is open; it goes when the song, the way of playing or the page goes
   useEffect(() => {
     if (!song || mode === 'link') return undefined;
-    const hear = p => { if (p.ended) { loop.current.ended(); return; } if (p.touched && loop.current.chosen && !loop.current.on) loop.current.play(loop.current.chosen); setSt(x => ({ ...x, ...p, ...(p.playing ? { bad: '', tap: false } : {}) })); };
+    const hear = p => { if (p.ended) { loop.current.ended(); return; } if (p.touched && loop.current.chosen && !loop.current.on) loop.current.play(loop.current.chosen); setSt(x => ({ ...x, ...p, ...(p.playing ? { bad: '', tap: false, ad: false } : {}) })); };
     const url = mode === 'file' ? URL.createObjectURL(file.blob) : '';
     drv.current = mode === 'file' ? LP.audioDriver(url, hear) : LP.youtubeDriver(holder.current, song.video, hear);
     loop.current.driver(drv.current);
@@ -802,6 +813,7 @@ function LoopPlayer({ songs, cur, startBar, youtube, href, change, songsOpen, on
   const play = k => { setSel(k); setEdit(null); setLive(true); setSt(x => ({ ...x, bad: x.code ? x.bad : '' })); if (tile.current) tile.current.style.transform = 'scaleX(0)'; loop.current.play(bars[k]); };
   const stop = () => { setLive(false); loop.current.stop(); };
   useEffect(() => { if (mode === 'link') setLive(false); }, [mode]);
+  useEffect(() => { if (auto && b && mode !== 'link') play(i); }, []);                       // opened from a bar in the app: that tap starts it, where the phone allows it
   const speed = r => { setRate(r); loop.current.rate(r); };
   const pick = async e => {
     const f = e.target.files && e.target.files[0]; e.target.value = '';
@@ -815,13 +827,13 @@ function LoopPlayer({ songs, cur, startBar, youtube, href, change, songsOpen, on
   const mean = (k, j, m) => change(id, x => ({ ...x, bars: x.bars.map((q, a) => (a === k ? { ...q, lines: q.lines.map((l, c) => (c === j || LP.same(l.t) === LP.same(q.lines[j].t) && !l.m ? { ...l, m } : l)) } : q)) }));
 
   if (!song) return html`<div className="lp"><button type="button" className="btn btn-primary" data-testid="lp-first" onClick=${songsOpen}>Add a song</button></div>`;
-  const shortName = song.file.length > 22 ? song.file.slice(0, 20) + '…' : song.file, gaps = b ? b.lines.some(l => !l.m) : false, trouble = st.bad || (st.tap ? 'Tap the video once to start it. After that every bar loops by itself.' : '');
+  const shortName = song.file.length > 22 ? song.file.slice(0, 20) + '…' : song.file, gaps = b ? b.lines.some(l => !l.m) : false, trouble = st.bad || (st.ad ? 'An ad plays first. Skip it when you can, then your bar loops.' : st.tap ? 'Tap the video once to start it. After that every bar loops by itself.' : '');
   return html`<section className="lp" data-testid="loop" data-mode=${mode} data-playing=${String(!!st.playing && live)}>
     <div className="lp-top"><div className="lp-name"><b>${LP.label(song)}</b>${song.artist && html`<span>${song.artist}</span>`}</div>
       <button type="button" className="lp-quiet" data-testid="lp-songs" onClick=${songsOpen}>${songs.length > 1 ? 'Songs' : 'Add song'}</button></div>
 
     ${mode === 'youtube' && html`<div className="lp-video" ref=${holder} data-testid="lp-video"></div>`}
-    ${trouble && html`<p className="lp-bad" role="status" data-testid="lp-trouble">${trouble}</p>`}
+    ${trouble && html`<p className="lp-bad" role="status" data-testid="lp-trouble">${trouble}${st.bad && mode === 'youtube' && b && html` ${lpOut(LP.otherLink(song, b, rate), 'lp-other', 'lp-other', 'Loop it in LoopTube')}`}</p>`}
     ${note && html`<p className="lp-small">${note}</p>`}
 
     ${bars.length > 0 && html`<div className="lp-bars" role="group" aria-label="Bars" style=${{ '--n': Math.min(bars.length, 7) }}>
@@ -851,6 +863,7 @@ function LoopPlayer({ songs, cur, startBar, youtube, href, change, songsOpen, on
       <button type="button" className="lp-quiet" data-testid="lp-bar-add" onClick=${() => { stop(); setEdit(bars.length); }}>Add a bar</button>
       ${mode === 'file' ? chooser('lp-quiet', 'Change audio') : chooser('lp-quiet', song.file ? 'Choose ' + shortName + ' again' : 'Loop an audio file here')}
       ${mode === 'file' && youtube && song.video && html`<button type="button" className="lp-quiet" onClick=${() => setAsFile(false)}>Back to the video</button>`}
+      ${song.video && b && lpOut(LP.otherLink(song, b, rate), 'lp-quiet', 'lp-looptube', 'Loop it in LoopTube')}
       ${song.video && lpOut(LP.barLink(song, b), 'lp-quiet', 'lp-yt', 'Open on YouTube')}<//>`}
     </div>`}
     ${said}
@@ -945,12 +958,12 @@ function Page() {
   const save = list => { const r = addSongs(s.songs, list); setS({ ...s, songs: r.songs, cur: r.last }); shut(); say(Kept.ok ? 'Saved on this device' : 'Added. This view keeps nothing, so copy the song before you leave.'); };
   const start = async f => { const id = freshId(s.songs), song = LP.read({ id, title: f.name.replace(/\.[^.]+$/, '').slice(0, 80), file: f.name, order: s.songs.length + 1, bars: [] }); await LP.files.put(id, f, f.name); setS(v => ({ ...v, songs: [...v.songs, song], cur: id })); shut(); say('Now add its first bar'); };
   const drop = x => { LP.files.drop(x.id); setS(v => { const songs = v.songs.filter(y => y.id !== x.id); return { ...v, songs, cur: v.cur === x.id ? (songs[0] ? songs[0].id : '') : v.cur }; }); };
-  const done = () => { const n = (s.days[today] || 0) + 1; setS({ ...s, days: { ...s.days, [today]: n } }); setAgain(k => k + 1); say(s.app ? 'Good. Now tap Done in your app, that is where it counts.' : loops.current ? loops.current + (loops.current === 1 ? ' loop' : ' loops') + '. Counted for today.' : 'Counted for today.'); loops.current = 0; };
+  const done = () => { const n = (s.days[today] || 0) + 1; setS({ ...s, came: false, days: { ...s.days, [today]: n } }); setAgain(k => k + 1); say(s.app ? 'Good. Now tap Done in your app, that is where it counts.' : loops.current ? loops.current + (loops.current === 1 ? ' loop' : ' loops') + '. Counted for today.' : 'Counted for today.'); loops.current = 0; };
   const href = (song, k) => (WEB ? WEB + LP.pack(song, k, false) : LP.barLink(song, song.bars[k]) || '#');
   const song = s.songs.find(x => x.id === s.cur);
   return html`<main className="wrap">
     ${!s.app && html`<header><h1>Loop Player</h1><p className="lead">Learn a language from a song, one bar at a time.</p></header>`}
-    <${LoopPlayer} key=${again} songs=${s.songs} cur=${s.cur} startBar=${s.bar} youtube=${youtube} href=${href} change=${change} songsOpen=${open} onLoops=${n => { loops.current = n; }}
+    <${LoopPlayer} key=${again} songs=${s.songs} cur=${s.cur} startBar=${s.bar} auto=${!!s.came} youtube=${youtube} href=${href} change=${change} songsOpen=${open} onLoops=${n => { loops.current = n; }}
       said=${inside && song && song.video && html`<p className="lp-small">A video can't play inside Claude. ${WEB ? 'A bar opens the full player, which loops it.' : 'A bar opens YouTube at its second.'} An audio file loops right here.</p>`} />
     <div className="done"><button type="button" className="btn btn-primary" data-testid="lp-done" onClick=${done}>Done</button>
       <p data-testid="lp-days">${s.days[today] ? 'Practiced today. ' : ''}${days ? days + (days === 1 ? ' day' : ' days') + ' so far' : 'Tap Done when you have practiced'}</p></div>
